@@ -137,39 +137,57 @@
         </header>
 
         <main class="main-view">
-          <section class="add-contact card">
-            <div class="section-title">
-              <h2>添加联系人</h2>
-              <span class="muted">需要对方确认</span>
-            </div>
-            <p id="add-contact-hint" class="muted"></p>
-            <form id="add-contact-form" autocomplete="off">
-              <input id="add-contact-input" inputmode="numeric" autocomplete="off" required />
-              <button class="primary" type="submit">发送请求</button>
-            </form>
-          </section>
+          <nav class="main-tabs" aria-label="主界面">
+            <button id="view-tab-contacts" class="main-tab active" type="button">通讯录</button>
+            <button id="view-tab-messages" class="main-tab" type="button">
+              消息 <span id="messages-tab-badge" class="tab-badge" hidden>0</span>
+            </button>
+          </nav>
 
-          <section class="contacts-section">
-            <div class="section-title">
-              <h2>通讯录 <span id="contacts-count" class="count">0</span></h2>
-              <span class="muted">点击头像呼叫</span>
-            </div>
-            <div id="contacts-list" class="contact-grid"></div>
-            <p id="contacts-empty" class="empty-hint">还没有联系人。添加对方并等对方确认后，这里会出现头像。</p>
-          </section>
+          <div id="contacts-view" class="view-panel">
+            <section class="add-contact card">
+              <div class="section-title">
+                <h2>添加联系人</h2>
+                <span class="muted">需要对方确认</span>
+              </div>
+              <p id="add-contact-hint" class="muted"></p>
+              <form id="add-contact-form" autocomplete="off">
+                <input id="add-contact-input" inputmode="numeric" autocomplete="off" required />
+                <button class="primary" type="submit">发送请求</button>
+              </form>
+            </section>
 
-          <section class="pending-section">
-            <div class="section-title">
-              <h3>待我确认 <span id="incoming-count" class="count">0</span></h3>
-            </div>
-            <div id="incoming-list" class="pending-list"></div>
-          </section>
+            <section class="contacts-section">
+              <div class="section-title">
+                <h2>通讯录 <span id="contacts-count" class="count">0</span></h2>
+                <span class="muted">点击头像呼叫</span>
+              </div>
+              <div id="contacts-list" class="contact-grid"></div>
+              <p id="contacts-empty" class="empty-hint">还没有联系人。添加对方并等对方确认后，这里会出现头像。</p>
+            </section>
 
-          <section class="pending-section">
+            <section class="pending-section">
+              <div class="section-title">
+                <h3>待我确认 <span id="incoming-count" class="count">0</span></h3>
+              </div>
+              <div id="incoming-list" class="pending-list"></div>
+            </section>
+
+            <section class="pending-section">
+              <div class="section-title">
+                <h3>我发出的 <span id="outgoing-count" class="count">0</span></h3>
+              </div>
+              <div id="outgoing-list" class="pending-list"></div>
+            </section>
+          </div>
+
+          <section id="messages-view" class="view-panel" hidden>
             <div class="section-title">
-              <h3>我发出的 <span id="outgoing-count" class="count">0</span></h3>
+              <h2>消息 <span id="messages-count" class="count">0</span></h2>
+              <span class="muted">文字通讯</span>
             </div>
-            <div id="outgoing-list" class="pending-list"></div>
+            <div id="conversation-list" class="conversation-list"></div>
+            <p id="conversations-empty" class="empty-hint">还没有可聊天的联系人。先添加联系人并等对方确认。</p>
           </section>
         </main>
       </section>
@@ -239,6 +257,25 @@
           </form>
         </aside>
       </section>
+    </div>
+
+    <div id="direct-chat" class="direct-chat" hidden>
+      <div class="direct-chat-panel" role="dialog" aria-modal="true" aria-labelledby="direct-chat-name">
+        <header class="direct-chat-head">
+          <button id="direct-chat-back" class="icon-button direct-back" type="button" aria-label="返回">←</button>
+          <div id="direct-chat-avatar" class="avatar">?</div>
+          <div class="direct-chat-title">
+            <div id="direct-chat-name"></div>
+            <div id="direct-chat-state" class="muted"></div>
+          </div>
+          <button id="direct-chat-close" class="icon-button" type="button" aria-label="关闭聊天">×</button>
+        </header>
+        <div id="direct-messages" class="direct-messages" role="log" aria-live="polite"></div>
+        <form id="direct-chat-form" class="direct-chat-form" autocomplete="off">
+          <input id="direct-chat-input" maxlength="2000" placeholder="输入消息…" aria-label="消息内容" />
+          <button type="submit" class="primary">发送</button>
+        </form>
+      </div>
     </div>
 
     <div id="settings-panel" class="settings-overlay" hidden>

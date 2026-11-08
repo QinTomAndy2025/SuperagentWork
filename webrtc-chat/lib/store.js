@@ -15,6 +15,7 @@ const { DatabaseSync } = require('node:sqlite');
 const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const PHONE_PATTERN = /^1[3-9]\d{9}$/;
 const DEVICE_NUMBER_PATTERN = /^\d{12}$/;
+const MAX_MESSAGE_LENGTH = 2000;
 
 class StoreError extends Error {
   constructor(code, message, status = 400) {
@@ -85,6 +86,18 @@ function publicUser(row) {
     phone: row.role === 'phone' ? row.phone : null,
     deviceNumber: row.role === 'device' ? row.device_number : null,
     createdAt: row.created_at,
+  };
+}
+
+function publicMessage(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    senderId: row.sender_id,
+    recipientId: row.recipient_id,
+    text: row.body,
+    createdAt: row.created_at,
+    readAt: row.read_at,
   };
 }
 
@@ -172,6 +185,18 @@ function createStore(options = {}) {
       consumed_at INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_sms_codes_phone ON sms_codes(phone, purpose, created_at);
+
+    CREATE TABLE IF NOT EXISTS messages (
+      id TEXT PRIMARY KEY,
+      sender_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      recipient_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      body TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      read_at INTEGER,
+      CHECK (sender_id <> recipient_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_messages_pair ON messages(sender_id, recipient_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_messages_recipient_unread ON messages(recipient_id, read_at);
   `);
 
   const stmts = {
@@ -234,6 +259,31 @@ function createStore(options = {}) {
     ),
     activeContact: db.prepare(
       "SELECT * FROM contacts WHERE pair_key = ? AND status = 'active'",
+    ),
+    insertMessage: db.prepare(
+      `INSERT INTO messages (id, sender_id, recipient_id, body, created_at, read_at)
+       VALUES (?, ?, ?, ?, ?, NULL)`,
+    ),
+    latestMessageBetween: db.prepare(
+      `SELECT * FROM messages
+       WHERE (sender_id = ? AND recipient_id = ?) OR (sender_id = ? AND recipient_id = ?)
+       ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    ),
+    messagesBetween: db.prepare(
+      `SELECT * FROM messages
+       WHERE ((sender_id = ? AND recipient_id = ?) OR (sender_id = ? AND recipient_id = ?))
+         AND created_at < ?
+       ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+    ),
+    unreadMessagesBySender: db.prepare(
+      `SELECT sender_id, COUNT(*) AS count
+       FROM messages
+       WHERE recipient_id = ? AND read_at IS NULL
+       GROUP BY sender_id`,
+    ),
+    markMessagesRead: db.prepare(
+      `UPDATE messages SET read_at = ?
+       WHERE recipient_id = ? AND sender_id = ? AND read_at IS NULL`,
     ),
     countUsers: db.prepare('SELECT COUNT(*) AS count FROM users'),
     countContacts: db.prepare("SELECT COUNT(*) AS count FROM contacts WHERE status = 'active'"),
@@ -506,6 +556,91 @@ function createStore(options = {}) {
     return stmts.activeContact.get(pairKeyFor(userId, otherId)) || null;
   }
 
+  function requireActivePeer(userId, peerId) {
+    if (typeof peerId !== 'string' || !peerId || peerId === userId) {
+      throw new StoreError('not-contact', '联系人不存在', 404);
+    }
+    if (!stmts.activeContact.get(pairKeyFor(userId, peerId))) {
+      throw new StoreError('not-contact', '你们还不是联系人', 403);
+    }
+    const peer = publicUser(stmts.userById.get(peerId));
+    if (!peer) throw new StoreError('user-not-found', '用户不存在', 404);
+    return peer;
+  }
+
+  function sendMessage(userId, peerId, textInput) {
+    const text = typeof textInput === 'string' ? textInput.trim() : '';
+    if (!text) throw new StoreError('message-empty', '消息不能为空');
+    if (text.length > MAX_MESSAGE_LENGTH) {
+      throw new StoreError('message-too-long', `消息不能超过 ${MAX_MESSAGE_LENGTH} 个字符`);
+    }
+    const peer = requireActivePeer(userId, peerId);
+    const id = crypto.randomUUID();
+    const createdAt = Date.now();
+    stmts.insertMessage.run(id, userId, peerId, text, createdAt);
+    return {
+      message: {
+        id,
+        senderId: userId,
+        recipientId: peerId,
+        text,
+        createdAt,
+        readAt: null,
+      },
+      peer,
+    };
+  }
+
+  function listMessages(userId, peerId, options = {}) {
+    const peer = requireActivePeer(userId, peerId);
+    const requestedLimit =
+      options.limit === undefined || options.limit === null || options.limit === ''
+        ? NaN
+        : Number(options.limit);
+    const limit = Number.isFinite(requestedLimit)
+      ? Math.max(1, Math.min(Math.floor(requestedLimit), 100))
+      : 50;
+    const requestedBefore =
+      options.before === undefined || options.before === null || options.before === ''
+        ? NaN
+        : Number(options.before);
+    const before = Number.isFinite(requestedBefore) && requestedBefore > 0
+      ? Math.floor(requestedBefore)
+      : Number.MAX_SAFE_INTEGER;
+    const rows = stmts.messagesBetween.all(userId, peerId, peerId, userId, before, limit);
+    return {
+      peer,
+      messages: rows.reverse().map(publicMessage),
+    };
+  }
+
+  function markMessagesRead(userId, peerId) {
+    const peer = requireActivePeer(userId, peerId);
+    const at = Date.now();
+    const result = stmts.markMessagesRead.run(at, userId, peerId);
+    return { peer, count: Number(result.changes || 0), at };
+  }
+
+  function listConversations(userId) {
+    const unreadByPeer = new Map(
+      stmts.unreadMessagesBySender.all(userId).map((row) => [row.sender_id, Number(row.count)]),
+    );
+    const conversations = listContacts(userId).contacts.map((item) => ({
+      user: item.user,
+      lastMessage: publicMessage(
+        stmts.latestMessageBetween.get(userId, item.user.id, item.user.id, userId),
+      ),
+      unread: unreadByPeer.get(item.user.id) || 0,
+    }));
+    conversations.sort((a, b) => {
+      const at = a.lastMessage ? a.lastMessage.createdAt : 0;
+      const bt = b.lastMessage ? b.lastMessage.createdAt : 0;
+      if (bt !== at) return bt - at;
+      return a.user.name.localeCompare(b.user.name, 'zh-CN');
+    });
+    return conversations;
+  }
+
   function createSmsCode(phoneInput, purpose, codeHash, ttlMs = 5 * 60 * 1000) {
     const phone = normalizePhone(phoneInput);
     if (purpose !== 'register' && purpose !== 'login') {
@@ -589,6 +724,10 @@ function createStore(options = {}) {
     loginByPhone,
     getActiveContactIds,
     getActiveContact,
+    sendMessage,
+    listMessages,
+    markMessagesRead,
+    listConversations,
     stats,
     close,
   };

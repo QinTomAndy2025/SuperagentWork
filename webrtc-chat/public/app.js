@@ -73,6 +73,23 @@ const els = {
   settingsMedia: $('#settings-media'),
   settingsLogout: $('#settings-logout'),
   settingsHint: $('#settings-hint'),
+  viewTabContacts: $('#view-tab-contacts'),
+  viewTabMessages: $('#view-tab-messages'),
+  contactsView: $('#contacts-view'),
+  messagesView: $('#messages-view'),
+  messagesTabBadge: $('#messages-tab-badge'),
+  conversationList: $('#conversation-list'),
+  conversationsEmpty: $('#conversations-empty'),
+  messagesCount: $('#messages-count'),
+  directChat: $('#direct-chat'),
+  directChatBack: $('#direct-chat-back'),
+  directChatClose: $('#direct-chat-close'),
+  directChatAvatar: $('#direct-chat-avatar'),
+  directChatName: $('#direct-chat-name'),
+  directChatState: $('#direct-chat-state'),
+  directMessages: $('#direct-messages'),
+  directChatForm: $('#direct-chat-form'),
+  directChatInput: $('#direct-chat-input'),
   addContactHint: $('#add-contact-hint'),
   addContactForm: $('#add-contact-form'),
   addContactInput: $('#add-contact-input'),
@@ -125,6 +142,11 @@ const state = {
   callTimeout: null,
   callStartedAt: 0,
   callTimerInterval: null,
+  conversations: [],
+  activeChatUser: null,
+  activeChatMessages: [],
+  messagesUnread: 0,
+  directChatLoading: false,
   incomingInvite: null,
   incomingTimer: null,
   peers: new Map(),
@@ -357,6 +379,7 @@ function showAuth(message) {
   els.authView.hidden = false;
   els.callOverlay.hidden = true;
   els.settingsPanel.hidden = true;
+  els.directChat.hidden = true;
   if (message) setAuthError(message);
   setAuthError(message || '');
   setTimeout(() => {
@@ -400,8 +423,10 @@ async function completeAuth(result) {
   els.authView.hidden = true;
   els.appView.hidden = false;
   updateIdentity();
+  switchMainTab('contacts');
   connectSocket();
   refreshContacts();
+  refreshConversations();
   ensureLocalMedia();
 }
 
@@ -410,7 +435,10 @@ async function handleSessionExpired(message = '登录状态已失效，请重新
   state.user = null;
   closeSocket();
   state.contacts = { contacts: [], incoming: [], outgoing: [] };
+  state.conversations = [];
   renderContacts();
+  renderConversations();
+  closeDirectChat();
   leaveCall({ silent: true });
   releaseLocalMedia();
   showAuth(message);
@@ -492,6 +520,10 @@ async function logout() {
   closeSocket();
   leaveCall({ silent: true });
   releaseLocalMedia();
+  closeDirectChat();
+  state.conversations = [];
+  renderConversations();
+  switchMainTab('contacts');
   els.settingsPanel.hidden = true;
   els.settingsHint.textContent = '';
   state.contacts = { contacts: [], incoming: [], outgoing: [] };
@@ -646,6 +678,316 @@ async function refreshContacts() {
   return state.contactsLoading;
 }
 
+/* ------------------------------------------------------------------ */
+/* Direct text messages                                                */
+/* ------------------------------------------------------------------ */
+
+function formatConversationTime(ts) {
+  if (!ts) return '';
+  const date = new Date(ts);
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  if (sameDay) return `${hh}:${mm}`;
+  return `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function messagePreview(text) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  return clean.length > 34 ? `${clean.slice(0, 34)}…` : clean;
+}
+
+function updateMessagesBadge() {
+  const total = state.conversations.reduce(
+    (sum, item) => sum + (Number(item.unread) || 0),
+    0,
+  );
+  state.messagesUnread = total;
+  els.messagesTabBadge.hidden = total === 0;
+  els.messagesTabBadge.textContent = total > 99 ? '99+' : String(total);
+}
+
+function renderConversations() {
+  const conversations = state.conversations;
+  els.messagesCount.textContent = conversations.length;
+  els.conversationsEmpty.hidden = conversations.length > 0;
+  els.conversationList.replaceChildren();
+
+  for (const conversation of conversations) {
+    const user = conversation.user;
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'conversation-item' + (conversation.unread ? ' unread' : '');
+    item.dataset.userId = user.id;
+
+    const avatar = makeAvatar(user);
+    avatar.classList.add('conversation-avatar');
+
+    const dot = document.createElement('span');
+    dot.className = 'online-dot' + (user.online ? ' online' : '');
+    dot.title = user.online ? '在线' : '离线';
+
+    const content = document.createElement('div');
+    content.className = 'conversation-content';
+
+    const top = document.createElement('div');
+    top.className = 'conversation-top';
+    const name = document.createElement('span');
+    name.className = 'conversation-name';
+    name.textContent = user.name;
+    const time = document.createElement('span');
+    time.className = 'conversation-time';
+    time.textContent = formatConversationTime(
+      conversation.lastMessage ? conversation.lastMessage.createdAt : null,
+    );
+    top.append(name, time);
+
+    const preview = document.createElement('div');
+    preview.className = 'conversation-preview';
+    if (conversation.lastMessage) {
+      const self = conversation.lastMessage.senderId === state.user.id;
+      preview.textContent = `${self ? '我：' : ''}${messagePreview(conversation.lastMessage.text)}`;
+    } else {
+      preview.textContent = '点击开始文字聊天';
+    }
+
+    content.append(top, preview);
+
+    const unread = document.createElement('span');
+    unread.className = 'conversation-unread';
+    if (conversation.unread) {
+      unread.textContent = conversation.unread > 99 ? '99+' : String(conversation.unread);
+    }
+
+    item.append(avatar, dot, content, unread);
+    item.addEventListener('click', () => openDirectChat(user));
+    els.conversationList.append(item);
+  }
+
+  updateMessagesBadge();
+}
+
+async function refreshConversations() {
+  if (!state.user) return;
+  if (state.conversationsLoading) return state.conversationsLoading;
+  state.conversationsLoading = (async () => {
+    try {
+      const data = await api('/api/messages/conversations');
+      state.conversations = data.conversations || [];
+      renderConversations();
+    } catch (err) {
+      if (err.status === 401) await handleSessionExpired();
+    } finally {
+      state.conversationsLoading = null;
+    }
+  })();
+  return state.conversationsLoading;
+}
+
+function switchMainTab(tab) {
+  const messages = tab === 'messages';
+  els.contactsView.hidden = messages;
+  els.messagesView.hidden = !messages;
+  els.viewTabContacts.classList.toggle('active', !messages);
+  els.viewTabMessages.classList.toggle('active', messages);
+  if (messages) refreshConversations();
+}
+
+function findKnownUser(userId) {
+  for (const list of Object.values(state.contacts)) {
+    const item = list.find((entry) => entry.user.id === userId);
+    if (item) return item.user;
+  }
+  const conversation = state.conversations.find((item) => item.user.id === userId);
+  if (conversation) return conversation.user;
+  if (state.activeChatUser && state.activeChatUser.id === userId) return state.activeChatUser;
+  return null;
+}
+
+function updateChatPresence(userId, online) {
+  const conversation = state.conversations.find((item) => item.user.id === userId);
+  if (conversation) {
+    conversation.user = { ...conversation.user, online };
+    renderConversations();
+  }
+  if (state.activeChatUser && state.activeChatUser.id === userId) {
+    state.activeChatUser = { ...state.activeChatUser, online };
+    els.directChatState.textContent = online ? '在线' : '离线';
+  }
+}
+
+function renderDirectMessages() {
+  if (!state.activeChatUser) return;
+  els.directMessages.replaceChildren();
+  if (state.activeChatMessages.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'empty-hint';
+    empty.textContent = '还没有消息，发一条打个招呼。';
+    els.directMessages.append(empty);
+    return;
+  }
+  for (const message of state.activeChatMessages) {
+    const self = message.senderId === state.user.id;
+    const row = document.createElement('div');
+    row.className = 'direct-message' + (self ? ' self' : '');
+    row.dataset.messageId = message.id;
+
+    const bubble = document.createElement('div');
+    bubble.className = 'direct-bubble';
+    bubble.textContent = message.text;
+
+    const meta = document.createElement('div');
+    meta.className = 'direct-meta';
+    const read = self && message.readAt ? ' · 已读' : '';
+    meta.textContent = `${formatConversationTime(message.createdAt)}${read}`;
+
+    row.append(bubble, meta);
+    els.directMessages.append(row);
+  }
+  els.directMessages.scrollTop = els.directMessages.scrollHeight;
+}
+
+function hasActiveMessage(messageId) {
+  return state.activeChatMessages.some((message) => message.id === messageId);
+}
+
+function appendActiveMessage(message) {
+  if (!state.activeChatUser) return;
+  if (hasActiveMessage(message.id)) return;
+  state.activeChatMessages.push(message);
+  renderDirectMessages();
+}
+
+function updateConversationForMessage(message, peerUser) {
+  const peerId = message.senderId === state.user.id ? message.recipientId : message.senderId;
+  let conversation = state.conversations.find((item) => item.user.id === peerId);
+  if (!conversation && peerUser) {
+    conversation = { user: peerUser, lastMessage: message, unread: 0 };
+    state.conversations.push(conversation);
+  }
+  if (conversation) {
+    conversation.lastMessage = message;
+    if (message.senderId === state.user.id) conversation.unread = 0;
+    renderConversations();
+  }
+}
+
+async function openDirectChat(user) {
+  if (!user) return;
+  state.activeChatUser = user;
+  state.activeChatMessages = [];
+  els.directChat.hidden = false;
+  els.directChatAvatar.textContent = initialOf(user.name);
+  els.directChatName.textContent = user.name;
+  els.directChatState.textContent = user.online ? '在线' : '离线';
+  els.directChatInput.value = '';
+  renderDirectMessages();
+  setTimeout(() => els.directChatInput.focus({ preventScroll: true }), 50);
+
+  try {
+    const data = await api(`/api/messages/${encodeURIComponent(user.id)}`);
+    if (!state.activeChatUser || state.activeChatUser.id !== user.id) return;
+    state.activeChatMessages = data.messages || [];
+    renderDirectMessages();
+    await markActiveChatRead();
+  } catch (err) {
+    if (err.status === 401) {
+      await handleSessionExpired();
+      return;
+    }
+    showToast(err.message || '无法加载聊天记录');
+  }
+}
+
+function closeDirectChat() {
+  els.directChat.hidden = true;
+  state.activeChatUser = null;
+  state.activeChatMessages = [];
+  els.directMessages.replaceChildren();
+  els.directChatInput.value = '';
+}
+
+async function markActiveChatRead() {
+  const user = state.activeChatUser;
+  if (!user) return;
+  try {
+    await api(`/api/messages/${encodeURIComponent(user.id)}/read`, { method: 'POST' });
+    const conversation = state.conversations.find((item) => item.user.id === user.id);
+    if (conversation) {
+      conversation.unread = 0;
+      renderConversations();
+    }
+  } catch {
+    // A read receipt is best-effort; keep the conversation usable.
+  }
+}
+
+async function sendDirectMessage() {
+  const user = state.activeChatUser;
+  if (!user) return;
+  const text = els.directChatInput.value.trim();
+  if (!text) return;
+  els.directChatInput.value = '';
+  try {
+    const data = await api(`/api/messages/${encodeURIComponent(user.id)}`, {
+      method: 'POST',
+      body: { text },
+    });
+    const message = data.message;
+    if (state.activeChatUser && state.activeChatUser.id === user.id) {
+      appendActiveMessage(message);
+    }
+    updateConversationForMessage(message, user);
+  } catch (err) {
+    els.directChatInput.value = text;
+    if (err.status === 401) await handleSessionExpired();
+    else showToast(err.message || '消息发送失败');
+  }
+}
+
+function handleDirectMessage(message, peerHint) {
+  if (!message || !state.user) return;
+  const self = message.senderId === state.user.id;
+  const peerId = self ? message.recipientId : message.senderId;
+  const peer = findKnownUser(peerId) || peerHint;
+  if (!peer) {
+    refreshContacts();
+    refreshConversations();
+    return;
+  }
+  if (state.activeChatUser && state.activeChatUser.id === peerId) {
+    appendActiveMessage(message);
+    if (!self) markActiveChatRead();
+    updateConversationForMessage(message, peer);
+    return;
+  }
+  const conversation = state.conversations.find((item) => item.user.id === peerId);
+  if (conversation) {
+    conversation.lastMessage = message;
+    if (!self) conversation.unread = (Number(conversation.unread) || 0) + 1;
+    renderConversations();
+  } else {
+    refreshConversations();
+  }
+  if (!self) showToast(`${peer.name}：${messagePreview(message.text)}`);
+}
+
+function handleMessagesRead(by, at) {
+  if (!state.activeChatUser || state.activeChatUser.id !== by) return;
+  let changed = false;
+  for (const message of state.activeChatMessages) {
+    if (message.senderId === state.user.id && !message.readAt) {
+      message.readAt = at;
+      changed = true;
+    }
+  }
+  if (changed) renderDirectMessages();
+}
+
 function updatePresence(userId, online) {
   for (const list of Object.values(state.contacts)) {
     for (const item of list) {
@@ -774,6 +1116,7 @@ function handleServerMessage(msg) {
       state.wsAuthed = true;
       setWsStatus(true);
       refreshContacts();
+      refreshConversations();
       if (state.room) sendJoin();
       break;
 
@@ -783,10 +1126,12 @@ function handleServerMessage(msg) {
 
     case 'presence':
       updatePresence(msg.userId, Boolean(msg.online));
+      updateChatPresence(msg.userId, Boolean(msg.online));
       break;
 
     case 'contact-updated':
       refreshContacts();
+      refreshConversations();
       break;
 
     case 'contact-request':
@@ -857,6 +1202,14 @@ function handleServerMessage(msg) {
       if (!els.chatPanel.classList.contains('open')) {
         els.chatToggle.classList.add('unread');
       }
+      break;
+
+    case 'message':
+      handleDirectMessage(msg.message, msg.peer);
+      break;
+
+    case 'messages-read':
+      handleMessagesRead(msg.by, msg.at);
       break;
 
     case 'error':
@@ -1601,8 +1954,8 @@ els.settingsCopy.addEventListener('click', async () => {
   }
 });
 els.settingsRefresh.addEventListener('click', async () => {
-  await refreshContacts();
-  showToast('通讯录已刷新');
+  await Promise.all([refreshContacts(), refreshConversations()]);
+  showToast('通讯录和消息已刷新');
 });
 els.settingsMedia.addEventListener('click', async () => {
   const ok = await ensureLocalMedia();
@@ -1618,6 +1971,18 @@ els.chatToggle.addEventListener('click', () => {
   else openChat();
 });
 els.chatClose.addEventListener('click', closeChat);
+
+els.viewTabContacts.addEventListener('click', () => switchMainTab('contacts'));
+els.viewTabMessages.addEventListener('click', () => switchMainTab('messages'));
+els.directChatBack.addEventListener('click', closeDirectChat);
+els.directChatClose.addEventListener('click', closeDirectChat);
+els.directChat.addEventListener('click', (event) => {
+  if (event.target === els.directChat) closeDirectChat();
+});
+els.directChatForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  sendDirectMessage();
+});
 
 els.addContactForm.addEventListener('submit', (event) => {
   event.preventDefault();
@@ -1752,8 +2117,10 @@ function loadIceServers() {
       els.authView.hidden = true;
       els.appView.hidden = false;
       updateIdentity();
+      switchMainTab('contacts');
       connectSocket();
       refreshContacts();
+      refreshConversations();
       ensureLocalMedia();
       return;
     } catch (err) {

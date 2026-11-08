@@ -204,3 +204,54 @@ test('persists users and contacts across store restarts', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('stores direct messages between active contacts and tracks unread', () => {
+  const store = createStore({ dbPath: ':memory:' });
+  const phone = store.registerPhone({ phone: '13800138000', name: '手机', password: 'secret123' });
+  const device = store.registerDevice({ name: 'Pad', password: 'secret123' });
+  const request = store.requestContact(phone.user.id, {
+    deviceNumber: device.user.deviceNumber,
+  });
+  store.confirmContact(device.user.id, request.contact.id);
+
+  const stranger = store.registerPhone({ phone: '13900139000', name: '路人', password: 'secret123' });
+  expectError(
+    () => store.sendMessage(phone.user.id, stranger.user.id, 'hi'),
+    'not-contact',
+  );
+  expectError(() => store.sendMessage(phone.user.id, phone.user.id, 'hi'), 'not-contact');
+  expectError(() => store.sendMessage(phone.user.id, device.user.id, '   '), 'message-empty');
+  expectError(
+    () => store.sendMessage(phone.user.id, device.user.id, 'x'.repeat(2001)),
+    'message-too-long',
+  );
+
+  const first = store.sendMessage(phone.user.id, device.user.id, ' 你好设备 ');
+  assert.equal(first.message.text, '你好设备');
+  assert.equal(first.message.senderId, phone.user.id);
+  assert.equal(first.message.recipientId, device.user.id);
+  assert.equal(first.message.readAt, null);
+  assert.equal(first.peer.id, device.user.id);
+
+  const second = store.sendMessage(device.user.id, phone.user.id, '你好手机');
+  assert.equal(second.message.senderId, device.user.id);
+
+  const phoneView = store.listMessages(phone.user.id, device.user.id, { limit: 50 });
+  assert.equal(phoneView.peer.id, device.user.id);
+  assert.deepEqual(phoneView.messages.map((message) => message.text), ['你好设备', '你好手机']);
+
+  const deviceConversations = store.listConversations(device.user.id);
+  assert.equal(deviceConversations.length, 1);
+  assert.equal(deviceConversations[0].user.id, phone.user.id);
+  assert.equal(deviceConversations[0].lastMessage.text, '你好手机');
+  assert.equal(deviceConversations[0].unread, 1);
+
+  const phoneConversations = store.listConversations(phone.user.id);
+  assert.equal(phoneConversations[0].unread, 1);
+  assert.equal(phoneConversations[0].lastMessage.text, '你好手机');
+
+  const read = store.markMessagesRead(device.user.id, phone.user.id);
+  assert.equal(read.count, 1);
+  assert.equal(store.listConversations(device.user.id)[0].unread, 0);
+  store.close();
+});

@@ -6,9 +6,9 @@
  * - Serves the static web client over HTTPS (or HTTP for local development).
  * - Relays WebRTC offers/answers/ICE candidates between room members.
  * - Broadcasts text chat messages inside a room.
+ * - Persists direct text messages between confirmed contacts in SQLite.
  *
- * It intentionally has no accounts or persistence: it is meant for a trusted
- * LAN demo. See README.md before exposing it to the internet.
+ * See README.md before exposing it to the internet.
  */
 
 const crypto = require('crypto');
@@ -652,6 +652,58 @@ function createApp(options = {}) {
       const result = store.removeContact(user.id, decodeURIComponent(deleteMatch[1]));
       notifyContactUpdated(user.id, result.otherId);
       writeJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (req.method === 'GET' && pathName === '/api/messages/conversations') {
+      const user = requireUser(req);
+      const conversations = store.listConversations(user.id).map((item) => ({
+        ...item,
+        user: { ...item.user, online: isOnline(item.user.id) },
+      }));
+      writeJson(res, 200, { conversations });
+      return;
+    }
+
+    const messagesMatch = /^\/api\/messages\/([^/]+)$/.exec(pathName);
+    if (req.method === 'GET' && messagesMatch) {
+      const user = requireUser(req);
+      const peerId = decodeURIComponent(messagesMatch[1]);
+      const result = store.listMessages(user.id, peerId, {
+        before: url.searchParams.get('before'),
+        limit: url.searchParams.get('limit'),
+      });
+      writeJson(res, 200, {
+        peer: { ...result.peer, online: isOnline(result.peer.id) },
+        messages: result.messages,
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && messagesMatch) {
+      const user = requireUser(req);
+      const peerId = decodeURIComponent(messagesMatch[1]);
+      const body = await readJsonBody(req);
+      const result = store.sendMessage(user.id, peerId, body.text);
+      const toPeer = { ...result.peer, online: isOnline(result.peer.id) };
+      const fromMe = { ...user, online: true };
+      sendToUser(peerId, { type: 'message', message: result.message, peer: fromMe });
+      // Keep the sender's other tabs in sync. The sending tab also gets this
+      // event; the client de-duplicates by message id.
+      sendToUser(user.id, { type: 'message', message: result.message, peer: toPeer });
+      writeJson(res, 201, { message: result.message, peer: toPeer });
+      return;
+    }
+
+    const readMatch = /^\/api\/messages\/([^/]+)\/read$/.exec(pathName);
+    if (req.method === 'POST' && readMatch) {
+      const user = requireUser(req);
+      const peerId = decodeURIComponent(readMatch[1]);
+      const result = store.markMessagesRead(user.id, peerId);
+      if (result.count > 0) {
+        sendToUser(peerId, { type: 'messages-read', by: user.id, at: result.at });
+      }
+      writeJson(res, 200, { ok: true, count: result.count });
       return;
     }
 

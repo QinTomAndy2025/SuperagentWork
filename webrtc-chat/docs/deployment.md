@@ -116,6 +116,8 @@ sudo systemctl start webrtc-chat
 | `03-contacts-tablet.png` | Pad 横屏圆形头像通讯录（已确认联系人、在线状态） |
 | `03a-settings.png` | 设置菜单（账号、刷新、重新授权、退出登录） |
 | `03b-incoming-call.png` | Pad 全屏来电（接听/拒绝） |
+| `03c-direct-chat.png` | 手机/设备直接文字消息（历史、已读） |
+| `03d-messages-list.png` | 消息标签的会话列表 |
 | `04-call-phone.png` | 手机视角桌面尺寸全屏通话 |
 | `04a-call-chat.png` | 全屏通话 + 聊天抽屉 |
 | `06a-call-phone-portrait.png` | 手机竖屏 390×844 全屏通话 |

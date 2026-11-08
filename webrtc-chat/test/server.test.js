@@ -81,6 +81,61 @@ async function join(client, room, name) {
   return client.waitFor((msg) => msg.type === 'welcome' || msg.type === 'error');
 }
 
+test('direct messages API persists history and unread counts', async () => {
+  const phone = await registerPhoneAccount('13400134000', '消息手机');
+  const device = await registerDeviceAccount('消息Pad');
+  await makeActiveContact(device, phone);
+
+  const sent = await apiPost(
+    `/api/messages/${device.user.id}`,
+    { text: '  你好，设备  ' },
+    phone.token,
+  );
+  assert.equal(sent.status, 201);
+  const sentBody = await sent.json();
+  assert.equal(sentBody.message.text, '你好，设备');
+  assert.equal(sentBody.message.senderId, phone.user.id);
+  assert.equal(sentBody.message.recipientId, device.user.id);
+
+  const reply = await apiPost(
+    `/api/messages/${phone.user.id}`,
+    { text: '收到' },
+    device.token,
+  );
+  assert.equal(reply.status, 201);
+
+  const history = await (await apiGet(`/api/messages/${device.user.id}`, phone.token)).json();
+  assert.equal(history.peer.id, device.user.id);
+  assert.deepEqual(history.messages.map((message) => message.text), ['你好，设备', '收到']);
+
+  const conversations = await (
+    await apiGet('/api/messages/conversations', phone.token)
+  ).json();
+  assert.equal(conversations.conversations.length, 1);
+  assert.equal(conversations.conversations[0].user.id, device.user.id);
+  assert.equal(conversations.conversations[0].unread, 1);
+  assert.equal(conversations.conversations[0].lastMessage.text, '收到');
+
+  const read = await apiPost(`/api/messages/${device.user.id}/read`, {}, phone.token);
+  assert.equal(read.status, 200);
+  assert.equal((await read.json()).count, 1);
+  const afterRead = await (
+    await apiGet('/api/messages/conversations', phone.token)
+  ).json();
+  assert.equal(afterRead.conversations[0].unread, 0);
+
+  const stranger = await registerPhoneAccount('13700137000', '陌生人');
+  const forbidden = await apiPost(
+    `/api/messages/${stranger.user.id}`,
+    { text: 'hi' },
+    phone.token,
+  );
+  assert.equal(forbidden.status, 403);
+
+  const unauthorized = await fetch(`${baseUrl}/api/messages/conversations`);
+  assert.equal(unauthorized.status, 401);
+});
+
 test('serves the web client and ICE configuration', async () => {
   const page = await fetch(`${baseUrl}/`);
   assert.equal(page.status, 200);

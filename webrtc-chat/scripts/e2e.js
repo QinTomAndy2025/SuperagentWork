@@ -137,6 +137,44 @@ async function main() {
   await phone.page.screenshot({ path: path.join(OUT_DIR, '03a-settings.png') });
   await phone.page.click('#settings-close');
 
+  // Direct text messaging (outside a call).
+  const directText = `你好，设备 ${Date.now()}`;
+  await phone.page.click('#view-tab-messages');
+  await phone.page.waitForSelector('#conversation-list .conversation-item');
+  await phone.page.click('#conversation-list .conversation-item');
+  await phone.page.waitForSelector('#direct-chat:not([hidden])');
+  await phone.page.fill('#direct-chat-input', directText);
+  await phone.page.press('#direct-chat-input', 'Enter');
+  await device.page.waitForSelector('#messages-tab-badge:not([hidden])');
+  await device.page.click('#view-tab-messages');
+  await device.page.waitForSelector('#conversation-list .conversation-item');
+  await device.page.click('#conversation-list .conversation-item');
+  await device.page.waitForSelector('#direct-chat:not([hidden])');
+  await device.page.waitForFunction(
+    (text) => [...document.querySelectorAll('#direct-messages .direct-bubble')].some(
+      (el) => el.textContent === text,
+    ),
+    directText,
+    { timeout: 10000 },
+  );
+  const directReply = `收到，手机 ${Date.now()}`;
+  await device.page.fill('#direct-chat-input', directReply);
+  await device.page.press('#direct-chat-input', 'Enter');
+  await phone.page.waitForFunction(
+    (text) => [...document.querySelectorAll('#direct-messages .direct-bubble')].some(
+      (el) => el.textContent === text,
+    ),
+    directReply,
+    { timeout: 10000 },
+  );
+  await phone.page.screenshot({ path: path.join(OUT_DIR, '03c-direct-chat.png') });
+  await phone.page.click('#direct-chat-close');
+  await phone.page.screenshot({ path: path.join(OUT_DIR, '03d-messages-list.png') });
+  await device.page.click('#direct-chat-close');
+  await phone.page.click('#view-tab-contacts');
+  await device.page.click('#view-tab-contacts');
+  await phone.page.waitForSelector('#contacts-list .contact-card');
+
   // Phone starts the call; device accepts.
   await phone.page.click('#contacts-list .contact-card');
   await phone.page.waitForSelector('#call-overlay:not([hidden])');
